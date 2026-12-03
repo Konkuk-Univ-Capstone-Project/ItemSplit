@@ -14,6 +14,7 @@ PR #16 이후의 S3·OCR 설계 보고서 5개에서 현재 채택한 내용을 
 | [이미지 저장·조회·삭제 설계](storage/image-storage-design.md) | 로컬·S3 저장소, 이미지 API·권한·보관·삭제 복구·운영 설정 |
 | [공통 API·DB 계약](api-db-contract.md) | 금액·멤버·저장·품목 합계 정산 계약. 아래 설계 전환 범위 확인 필요 |
 | [실행·DB 마이그레이션 절차](../README.md#db-스키마-변경) | 현재 Flyway 실행·백업·새 버전 스크립트 작성 방법 |
+| [운영 배포](deployment.md) | EC2·IAM 역할·운영 compose 실행, 도메인·HTTPS 인증서 발급과 갱신 |
 
 ## 구현 상태와 설계 우선순위
 

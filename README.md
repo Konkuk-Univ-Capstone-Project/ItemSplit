@@ -209,6 +209,8 @@ npm run build
 
 운영 프로파일도 로컬과 같이 Flyway 적용 후 `ddl-auto=validate`로 동작합니다.
 
+서버 준비, 실행, 도메인·HTTPS 설정은 [운영 배포](docs/deployment.md)를 따릅니다. 운영 실행은 `docker-compose.prod.yml`을 함께 사용하고, 값은 `.env.production.example`을 복사해 채웁니다.
+
 `JWT_SECRET`은 로그인 토큰 서명 키입니다. 운영 프로파일에서는 다음 경우에 앱이 시작하지 않습니다. 오류 메시지에 키 값은 나오지 않습니다.
 
 - 값이 없거나 공백인 경우
