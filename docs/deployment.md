@@ -105,25 +105,28 @@ curl -s http://127.0.0.1:8080/actuator/health
 
 1. 도메인의 A 레코드를 탄력적 IP로 지정한다. DuckDNS는 사이트에서 하위 도메인의 `current ip`를 탄력적 IP로 바꾼다.
 2. `nslookup <도메인>`으로 탄력적 IP가 나오는지 확인한다.
-3. 인증서를 발급한다. 실행하면 Let's Encrypt 이용 약관에 동의하게 된다.
+3. 인증서를 발급한다. 실행하면 Let's Encrypt 이용 약관에 동의하게 된다. 먼저 `--dry-run`으로 시험 서버에서 절차를 확인한다. 실제 발급은 같은 도메인의 실패 횟수 제한이 있으므로, 시험이 성공한 뒤에 한 번 실행한다.
 
 ```bash
-set -a; . ./.env; set +a
-docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm --entrypoint certbot certbot \
-  certonly --webroot -w /var/www/certbot -d "$DOMAIN" --email "$LETSENCRYPT_EMAIL" --agree-tos --no-eff-email
-docker compose -f docker-compose.yml -f docker-compose.prod.yml restart frontend
-docker compose -f docker-compose.yml -f docker-compose.prod.yml logs frontend | grep itemsplit
+C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+DOMAIN=$(grep '^DOMAIN=' .env | cut -d= -f2)
+$C run --rm --entrypoint certbot certbot certonly --webroot -w /var/www/certbot -d "$DOMAIN" \
+  --register-unsafely-without-email --agree-tos --non-interactive --dry-run
+$C run --rm --entrypoint certbot certbot certonly --webroot -w /var/www/certbot -d "$DOMAIN" \
+  --register-unsafely-without-email --agree-tos --non-interactive
+$C restart frontend
+$C logs frontend | grep itemsplit
 ```
 
 로그에 `certificate found ... serving HTTPS`가 나오면 전환된 것이다. 확인할 것:
 
 ```bash
 curl -sI http://$DOMAIN | head -3          # 301, Location: https://...
-curl -sI https://$DOMAIN | head -1         # HTTP/2 200
+curl -sI https://$DOMAIN | head -1         # 200
 curl -s --max-time 5 http://$DOMAIN:8080   # 연결 실패해야 한다
 ```
 
-인증서는 certbot 컨테이너가 하루 두 번 만료 임박 여부를 확인해 갱신하고, nginx는 6시간마다 설정을 다시 읽어 새 인증서를 사용한다.
+인증서는 90일 동안 유효하다. certbot 컨테이너가 하루 두 번 만료 임박 여부를 확인해 갱신하고, nginx는 6시간마다 설정을 다시 읽어 새 인증서를 사용한다. 갱신 절차는 `$C run --rm --entrypoint certbot certbot renew --dry-run`으로 확인할 수 있다.
 
 ## 4. 다시 배포
 
