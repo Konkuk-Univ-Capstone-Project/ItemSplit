@@ -151,12 +151,18 @@ curl -s --max-time 5 http://$DOMAIN:8080   # 연결 실패해야 한다
 
 ## 4. 다시 배포
 
+되돌릴 때 쓸 현재 커밋을 기록하고, DB를 백업한 뒤 배포한다.
+
 ```bash
+cd ~/ItemSplit
+git rev-parse HEAD > ~/itemsplit-previous-commit
+scripts/backup-db.sh
 git pull
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+curl -s http://127.0.0.1:8080/actuator/health
 ```
 
-스키마 변경은 앱 시작 시 Flyway가 적용한다. 적용하거나 검증하는 중 실패하면 앱이 시작하지 않는다.
+스키마 변경은 앱 시작 시 Flyway가 적용한다. 적용하거나 검증하는 중 실패하면 앱이 시작하지 않는다. 컨테이너를 새로 만들면 이전 로그는 사라지므로, 조사 중인 문제가 있으면 배포 전에 로그를 저장한다(6장).
 
 ## 5. DB 백업과 복원
 
@@ -201,3 +207,58 @@ rm restore.dump
 앱이 시작하면서 Flyway가 복원된 스키마를 검증한다. `curl -s http://127.0.0.1:8080/actuator/health`로 확인한다.
 
 영수증 이미지는 이 백업에 포함되지 않는다. 백업 이후 삭제된 방의 이미지는 DB를 되돌려도 다시 보이지 않는다.
+
+## 6. 운영
+
+아래 명령은 `~/ItemSplit`에서 실행한다.
+
+```bash
+C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+```
+
+### 상태와 로그
+
+```bash
+$C ps                                  # 4개 컨테이너가 Up인지, postgres가 healthy인지
+$C logs --tail 200 app                 # app, frontend, postgres, certbot
+$C logs -f --since 10m app             # 실시간으로 보기 (Ctrl+C로 종료)
+$C logs app | grep -E " (ERROR|WARN) "
+$C logs --no-color app > ~/app-$(date +%F).log   # 파일로 저장
+tail -3 ~/itemsplit-backup.log         # DB 백업 결과
+```
+
+로그는 컨테이너마다 10MB 파일 5개까지 보관하고, 넘으면 오래된 것부터 지운다. 컨테이너를 다시 만들면(이미지를 새로 빌드하거나 설정을 바꾼 뒤 `up -d`) 이전 로그도 사라진다.
+
+| 증상 | 먼저 볼 것 |
+|---|---|
+| 사이트가 열리지 않음 | `$C ps`, `$C logs frontend` |
+| 화면은 열리지만 API가 502 | `$C logs app`, `curl -s http://127.0.0.1:8080/actuator/health` |
+| 앱이 계속 재시작됨 | `$C logs app`에서 시작 실패 원인(필수 설정 누락, Flyway 검증 실패, DB 연결) |
+| 인증서 경고 | `$C logs certbot`, `$C logs frontend \| grep itemsplit` |
+| 영수증 업로드·인식 실패 | `$C logs app \| grep -iE "s3\|ocr"` |
+
+### 재시작
+
+```bash
+$C restart app        # 설정 변경 없이 다시 시작
+$C up -d              # .env를 바꾼 뒤: 바뀐 설정을 쓰는 컨테이너만 다시 만든다
+$C down               # 전부 멈추고 컨테이너 삭제 (DB·인증서 볼륨은 유지)
+```
+
+`.env`를 바꾼 뒤 `restart`만 하면 새 값이 반영되지 않는다. `$C down -v`는 DB와 인증서 볼륨까지 지우므로 쓰지 않는다.
+
+서버를 재부팅하면 Docker가 자동으로 시작되고, 컨테이너는 `restart: unless-stopped` 설정으로 함께 올라온다. `$C stop`으로 직접 멈춘 컨테이너는 재부팅 뒤에도 멈춰 있다.
+
+### 배포 되돌리기
+
+새 버전에 문제가 있으면 배포 전에 기록한 커밋으로 돌아가 다시 빌드한다.
+
+```bash
+git checkout "$(cat ~/itemsplit-previous-commit)"
+$C up -d --build
+curl -s http://127.0.0.1:8080/actuator/health
+```
+
+- 새 버전에 DB 마이그레이션이 없었다면 여기서 끝난다.
+- 마이그레이션이 있었다면 이전 버전도 대부분 그대로 시작한다. Flyway는 모르는 다음 버전 기록을 무시한다. 다만 컬럼 삭제처럼 스키마가 바뀌어 앱이 시작하지 않으면, 배포 직전 백업으로 DB를 되돌린다(5장). 배포 이후 생긴 데이터는 사라진다.
+- 문제를 고친 뒤에는 `git switch <브랜치>`로 돌아와 4장 절차로 다시 배포한다.

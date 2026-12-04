@@ -2,6 +2,14 @@
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 # Values come from .env on the server (see .env.production.example). Required values stop
 # `docker compose` with an error instead of falling back to the development defaults.
+
+# Docker keeps container logs without a size limit by default. Keep at most 5 x 10MB per container.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   app:
     environment:
@@ -16,10 +24,12 @@ services:
       # t3.small has 2GB: keep the JVM within its container limit, leaving room for PostgreSQL and nginx.
       JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
     mem_limit: 1g
+    logging: *logging
 
   postgres:
     environment:
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+    logging: *logging
 
   frontend:
     environment:
@@ -31,12 +41,14 @@ services:
     volumes:
       - letsencrypt:/etc/letsencrypt:ro
       - certbot-webroot:/var/www/certbot:ro
+    logging: *logging
 
   # Renews the certificate twice a day when it is close to expiry. The first certificate is issued
   # once by hand (docs/deployment.md); nginx reloads itself every 6 hours to pick up renewals.
   certbot:
     image: certbot/certbot:v3.0.1
     restart: unless-stopped
+    logging: *logging
     depends_on:
       - frontend
     volumes:
