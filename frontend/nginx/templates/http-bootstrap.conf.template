@@ -1,0 +1,14 @@
+# Production before a certificate exists for ${ITEMSPLIT_DOMAIN}.
+# Serves the app over HTTP so the deployment can be checked by IP, and answers the
+# Let's Encrypt HTTP-01 challenge. Restart the frontend container after issuing the certificate
+# to switch to https.conf.template.
+server {
+  listen 80;
+  server_name _;
+
+  location /.well-known/acme-challenge/ {
+    root /var/www/certbot;
+  }
+
+  include /etc/nginx/snippets/itemsplit-app.conf;
+}

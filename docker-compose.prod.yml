@@ -1,0 +1,61 @@
+# Production overrides. Use together with the base file:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Values come from .env on the server (see .env.production.example). Required values stop
+# `docker compose` with an error instead of falling back to the development defaults.
+
+# Docker keeps container logs without a size limit by default. Keep at most 5 x 10MB per container.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  app:
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod,ocr}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (openssl rand -base64 48)}
+      # Receipt images live in S3. Credentials come from the EC2 instance role, not from .env.
+      STORAGE_TYPE: s3
+      S3_BUCKET: ${S3_BUCKET:?S3_BUCKET is required}
+      CLOVA_OCR_INVOKE_URL: ${CLOVA_OCR_INVOKE_URL:?CLOVA_OCR_INVOKE_URL is required}
+      CLOVA_OCR_SECRET: ${CLOVA_OCR_SECRET:?CLOVA_OCR_SECRET is required}
+      # t3.small has 2GB: keep the JVM within its container limit, leaving room for PostgreSQL and nginx.
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
+    mem_limit: 1g
+    logging: *logging
+
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+    logging: *logging
+
+  frontend:
+    environment:
+      ITEMSPLIT_DOMAIN: ${DOMAIN:?DOMAIN is required, e.g. itemsplit.duckdns.org}
+    # Only nginx is reachable from outside. The app and PostgreSQL stay on 127.0.0.1 (base file).
+    ports: !override
+      - "80:80"
+      - "443:443"
+    volumes:
+      - letsencrypt:/etc/letsencrypt:ro
+      - certbot-webroot:/var/www/certbot:ro
+    logging: *logging
+
+  # Renews the certificate twice a day when it is close to expiry. The first certificate is issued
+  # once by hand (docs/deployment.md); nginx reloads itself every 6 hours to pick up renewals.
+  certbot:
+    image: certbot/certbot:v3.0.1
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      - frontend
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - certbot-webroot:/var/www/certbot
+    entrypoint: /bin/sh -c 'trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $${!}; done'
+
+volumes:
+  letsencrypt:
+  certbot-webroot:
