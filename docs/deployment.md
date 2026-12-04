@@ -54,7 +54,28 @@ EC2 한 대에서 `docker-compose.yml`과 `docker-compose.prod.yml`을 함께 �
 }
 ```
 
-3. EC2 → 인스턴스 → 작업 → 보안 → IAM 역할 수정에서 이 역할을 연결한다.
+3. DB 백업용 인라인 정책을 하나 더 추가한다. `backups/` 경로에 올리기·읽기·목록 보기만 허용하고 삭제는 허용하지 않는다. 오래된 백업은 수명 주기 규칙이 지운다(5장).
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject"],
+      "Resource": "arn:aws:s3:::<버킷 이름>/backups/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::<버킷 이름>",
+      "Condition": { "StringLike": { "s3:prefix": ["backups/*"] } }
+    }
+  ]
+}
+```
+
+4. EC2 → 인스턴스 → 작업 → 보안 → IAM 역할 수정에서 이 역할을 연결한다.
 
 버킷은 퍼블릭 액세스 차단, ACL 비활성화, 기본 암호화(SSE-S3)를 유지한다.
 
@@ -136,3 +157,47 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
 스키마 변경은 앱 시작 시 Flyway가 적용한다. 적용하거나 검증하는 중 실패하면 앱이 시작하지 않는다.
+
+## 5. DB 백업과 복원
+
+`scripts/backup-db.sh`가 PostgreSQL을 `pg_dump` custom 형식(압축 포함)으로 받아 `s3://<버킷 이름>/backups/itemsplit-<UTC 시각>.dump`에 올린다. 덤프를 `pg_restore`로 읽을 수 있는지 확인한 뒤에만 올린다. S3 접근은 EC2 IAM 역할을 쓰고, AWS CLI는 `amazon/aws-cli` 컨테이너로 실행한다.
+
+### 설정
+
+1. S3 버킷 → 관리 → 수명 주기 규칙 생성: 접두사 `backups/`로 범위를 제한하고, `객체의 현재 버전 만료`를 14일로 지정한다. 접두사 없이 만들면 영수증 이미지도 지워진다.
+2. 서버에서 매일 03:00(KST)에 실행되도록 등록한다. 서버 시간은 UTC다.
+
+```bash
+crontab -e
+# 아래 한 줄 추가
+0 18 * * * $HOME/ItemSplit/scripts/backup-db.sh >> $HOME/itemsplit-backup.log 2>&1
+```
+
+### 확인
+
+```bash
+tail -3 ~/itemsplit-backup.log     # 매일 uploaded ... 한 줄씩 추가된다
+scripts/restore-db.sh list         # S3에 있는 백업 목록
+scripts/restore-db.sh check        # 최신 백업을 임시 DB에 복원해 운영 DB와 테이블별 행 수를 비교하고 임시 DB를 지운다
+```
+
+`check`는 운영 DB를 건드리지 않는다. 특정 백업을 확인하려면 `list`에 나온 이름을 넘긴다(`scripts/restore-db.sh check backups/itemsplit-....dump`).
+
+### 운영 DB를 백업으로 되돌리기
+
+복원 시점 이후의 데이터는 사라진다. 지금 상태를 먼저 백업하고, 앱을 멈춘 상태에서 진행한다.
+
+```bash
+C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+scripts/backup-db.sh
+scripts/restore-db.sh download backups/itemsplit-<시각>.dump restore.dump
+$C stop app
+docker exec itemsplit-postgres sh -c 'dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+docker exec -i itemsplit-postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --exit-on-error' < restore.dump
+$C start app
+rm restore.dump
+```
+
+앱이 시작하면서 Flyway가 복원된 스키마를 검증한다. `curl -s http://127.0.0.1:8080/actuator/health`로 확인한다.
+
+영수증 이미지는 이 백업에 포함되지 않는다. 백업 이후 삭제된 방의 이미지는 DB를 되돌려도 다시 보이지 않는다.
