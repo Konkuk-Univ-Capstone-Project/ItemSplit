@@ -231,6 +231,44 @@ class SettlementConfirmationApiTest {
         assertThat(cancelled.path("updatedAt").isNull()).isFalse();
         assertThat(data(completion(id,transfer,owner,"{\"completed\":false}").andExpect(status().isOk()))).isEqualTo(cancelled);
     }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void completionRequiresAuthorityEvenForNoOpAndPreservesStoredTransfer(boolean initial, boolean requested) throws Exception {
+        JsonNode snapshot=data(confirm(owner,"authority",preview().path("previewToken").asText()).andExpect(status().isCreated()));
+        long id=snapshot.path("snapshotId").asLong(), transfer=snapshot.path("transfers").get(0).path("transferId").asLong();
+        completion(id,transfer,owner,"{\"completed\":"+initial+"}").andExpect(status().isOk());
+        var before=jdbc.queryForMap("select * from settlement_transfers where id=?",transfer);
+        String body=mapper.createObjectNode().put("completed",requested).put("userId",owner.getId())
+            .put("updatedByUserId",owner.getId()).put("owner",true).toString();
+        for(User actor:List.of(guest,outsider)) {
+            completion(id,transfer,actor,body).andExpect(status().isForbidden());
+            assertThat(jdbc.queryForMap("select * from settlement_transfers where id=?",transfer)).isEqualTo(before);
+        }
+        mvc.perform(put("/api/rooms/{room}/settlement-snapshots/{id}/transfers/{transfer}/completion",room.getId(),id,transfer)
+            .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isUnauthorized());
+        assertThat(jdbc.queryForMap("select * from settlement_transfers where id=?",transfer)).isEqualTo(before);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+    void completionCannotOverwriteAmountParticipantsOrAuditFromRequest(boolean completed) throws Exception {
+        JsonNode snapshot=data(confirm(owner,"audit",preview().path("previewToken").asText()).andExpect(status().isCreated()));
+        long id=snapshot.path("snapshotId").asLong(), transfer=snapshot.path("transfers").get(0).path("transferId").asLong();
+        if(!completed) completion(id,transfer,owner,"{\"completed\":true}").andExpect(status().isOk());
+        var before=jdbc.queryForMap("select * from settlement_transfers where id=?",transfer);
+        String body=mapper.createObjectNode().put("completed",completed).put("updatedByUserId",guest.getId())
+            .put("updatedAt","2000-01-01T00:00:00").put("amount",1).put("fromMemberId",payer.getId())
+            .put("toMemberId",debtor.getId()).put("snapshotId",Long.MAX_VALUE)
+            .put("status",completed?"PENDING":"COMPLETED").toString();
+        JsonNode result=data(completion(id,transfer,owner,body).andExpect(status().isOk()));
+        assertThat(result.path("updatedByUserId").asLong()).isEqualTo(owner.getId());
+        assertThat(result.path("updatedAt").asText()).isNotEqualTo("2000-01-01T00:00:00");
+        assertThat(result.path("status").asText()).isEqualTo(completed?"COMPLETED":"PENDING");
+        var after=jdbc.queryForMap("select * from settlement_transfers where id=?",transfer);
+        for(String column:List.of("id","snapshot_id","amount","from_member_id","to_member_id"))
+            assertThat(after.get(column)).as(column).isEqualTo(before.get(column));
+    }
+
     @Test void completionValidatesPayloadAuthorityScopeAndHistoricalVersion() throws Exception {
         JsonNode snapshot=data(confirm(owner,"completion",preview().path("previewToken").asText()).andExpect(status().isCreated()));
         long id=snapshot.path("snapshotId").asLong(), transfer=snapshot.path("transfers").get(0).path("transferId").asLong();

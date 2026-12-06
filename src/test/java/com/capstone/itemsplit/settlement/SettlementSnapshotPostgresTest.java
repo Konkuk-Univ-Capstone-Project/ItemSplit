@@ -276,6 +276,20 @@ class SettlementSnapshotPostgresTest {
         assertThat(results.get(0)).isEqualTo(results.get(1));
     }
 
+    @Test void cancellationWaitingForCompletionUsesLatestState() throws Exception {
+        var snapshot=service.confirm(room.getId(),owner.getId(),confirmationRequest("completion-cancel")).snapshot();
+        long transfer=snapshot.transfers().getFirst().transferId();
+        var results=orderedRace(()->service.completion(room.getId(),snapshot.snapshotId(),transfer,owner.getId(),true),
+            ()->service.completion(room.getId(),snapshot.snapshotId(),transfer,owner.getId(),false),
+            ()->assertThat(entityManager.find(SettlementTransfer.class,transfer).getStatus()).isEqualTo("PENDING"));
+        assertThat(((SettlementSnapshotService.TransferView)results.get(0)).status()).isEqualTo("COMPLETED");
+        var cancelled=(SettlementSnapshotService.TransferView)results.get(1);
+        assertThat(cancelled.status()).isEqualTo("PENDING");
+        assertThat(cancelled.updatedByUserId()).isEqualTo(owner.getId());
+        assertThat(cancelled.updatedAt()).isNotNull();
+        assertThat(service.detail(room.getId(),snapshot.snapshotId(),owner.getId()).transfers()).containsExactly(cancelled);
+    }
+
     @Test void successiveIssuersSerializeAndOnlyLastTokenSurvives() throws Exception {
         var snapshot=service.confirm(room.getId(),owner.getId(),confirmationRequest("sharing")).snapshot();
         var original=sharing.issue(room.getId(),snapshot.snapshotId(),owner.getId());
