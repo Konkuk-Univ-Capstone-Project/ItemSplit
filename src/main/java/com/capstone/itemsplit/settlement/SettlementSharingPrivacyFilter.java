@@ -13,7 +13,8 @@ public class SettlementSharingPrivacyFilter extends OncePerRequestFilter {
     @Override protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain)
         throws ServletException,IOException {
         String path=request.getRequestURI();
-        if(path.startsWith("/api/shared/settlements") ||
+        if(path.startsWith("/api/shared/") ||
+            path.matches("/api/rooms/[^/]+/share-token") ||
             path.matches("/api/rooms/[^/]+/settlement-snapshots/[^/]+/share-token")) {
             response.setHeader("Cache-Control","no-store");
             response.setHeader("Referrer-Policy","no-referrer");

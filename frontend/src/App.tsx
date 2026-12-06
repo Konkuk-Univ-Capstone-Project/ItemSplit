@@ -131,7 +131,7 @@ function todayInputValue() {
   return new Date(now.getTime() - timezoneOffset).toISOString().slice(0, 10);
 }
 
-function calculateSettlementTransfers(members: Settlement['members']): SettlementTransfer[] {
+function calculateSettlementTransfers(members: SharedSettlement['members']): SettlementTransfer[] {
   const debtors = members
     .filter((member) => member.net < 0)
     .map((member) => ({ member, amount: Math.abs(member.net) }))

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(os.environ.get('RUN_DOCKER_TESTS') == '1', 'set RUN_DOCKER_TESTS=1 for nginx integration')
 class NginxPrivacyTest(unittest.TestCase):
-    def test_http_redirect_does_not_log_tokens(self):
+    def test_http_redirect_and_https_proxy_errors_do_not_log_tokens(self):
         name = 'itemsplit-privacy-test-' + uuid.uuid4().hex[:12]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -47,6 +47,13 @@ class NginxPrivacyTest(unittest.TestCase):
                         'http://' + port + url_path], text=True)
                     self.assertIn('301', response)
                     self.assertIn('Location: https://review.example' + url_path, response)
+                tls_port = subprocess.check_output(['docker', 'port', name, '443/tcp'], text=True).strip()
+                for path in ['/api/shared/settlements/' + token,
+                             '/api/shared/rooms/' + token + '/settlements']:
+                    # The upstream is deliberately unavailable: error logs must also hide bearer URLs.
+                    response = subprocess.check_output(['curl', '-ksS', '-D', '-', '-o', '/dev/null',
+                        'https://' + tls_port + path], text=True)
+                    self.assertIn('502', response)
                 logs = subprocess.run(['docker', 'logs', name], check=True, capture_output=True, text=True)
                 self.assertNotIn(token, logs.stdout + logs.stderr)
                 subprocess.run(['docker', 'exec', name, 'nginx', '-t'], check=True, capture_output=True)

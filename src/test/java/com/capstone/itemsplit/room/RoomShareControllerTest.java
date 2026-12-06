@@ -29,6 +29,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -125,7 +126,10 @@ class RoomShareControllerTest {
 			.andExpect(jsonPath("$.data.roomId").value(room.getId()))
 			.andExpect(jsonPath("$.data.readOnly").value(true))
 			.andExpect(jsonPath("$.data.members[?(@.nickname=='owner')].paid").value(10000))
-			.andExpect(jsonPath("$.data.members[?(@.nickname=='member')].net").value(-5000));
+			.andExpect(jsonPath("$.data.members[?(@.nickname=='member')].net").value(-5000))
+			.andExpect(jsonPath("$.data.members[*].userId").doesNotExist())
+			.andExpect(jsonPath("$.data.members[*].linked").doesNotExist())
+			.andExpect(jsonPath("$.data.members[*].email").doesNotExist());
 	}
 
 	@Test
@@ -217,6 +221,29 @@ class RoomShareControllerTest {
 			.andExpect(status().isBadRequest())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
 	}
+
+    @Test
+    void legacyShareResponsesIncludePrivacyHeadersForSuccessAndErrors() throws Exception {
+        User owner = createUser("owner@example.com", "owner");
+        Room room = createRoomWithMember(owner);
+        MvcResult issued = mockMvc.perform(post("/api/rooms/{id}/share-token", room.getId())
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(header().string("Referrer-Policy", "no-referrer")).andReturn();
+        mockMvc.perform(get("/api/shared/rooms/{token}/settlements", readText(issued, "data.token")))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(header().string("Referrer-Policy", "no-referrer"));
+        mockMvc.perform(get("/api/shared/rooms/invalid/settlements"))
+            .andExpect(status().isBadRequest())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(header().string("Referrer-Policy", "no-referrer"));
+        mockMvc.perform(post("/api/rooms/{id}/share-token", room.getId()))
+            .andExpect(status().isUnauthorized())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(header().string("Referrer-Policy", "no-referrer"));
+    }
 
 	private void createSettlementFixture(Room room, User owner, User member) {
 		RoomMember ownerMember = roomMemberRepository.findByRoomIdAndUserId(room.getId(), owner.getId()).orElseThrow();
