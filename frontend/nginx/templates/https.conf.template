@@ -1,0 +1,32 @@
+# Production with a Let's Encrypt certificate for ${ITEMSPLIT_DOMAIN}.
+# Only ${ITEMSPLIT_DOMAIN} is substituted at startup; nginx variables such as $host stay as they are.
+server {
+  listen 80;
+  # HTTP redirects also contain bearer tokens in shared URLs. Never log them.
+  access_log off;
+  error_log /dev/null;
+  server_name _;
+
+  # Certificate renewal keeps using HTTP-01 on port 80.
+  location /.well-known/acme-challenge/ {
+    root /var/www/certbot;
+  }
+
+  location / {
+    return 301 https://${ITEMSPLIT_DOMAIN}$request_uri;
+  }
+}
+
+server {
+  listen 443 ssl;
+  http2 on;
+  server_name ${ITEMSPLIT_DOMAIN};
+
+  ssl_certificate /etc/letsencrypt/live/${ITEMSPLIT_DOMAIN}/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/${ITEMSPLIT_DOMAIN}/privkey.pem;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_session_cache shared:SSL:10m;
+  ssl_session_timeout 1d;
+
+  include /etc/nginx/snippets/itemsplit-app.conf;
+}
