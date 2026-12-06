@@ -12,7 +12,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class SettlementSharingPrivacyFilter extends OncePerRequestFilter {
     @Override protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain)
         throws ServletException,IOException {
-        String path=request.getRequestURI();
+        // Use the same decoded path as servlet routing, including encoded share URLs.
+        String path=request.getServletPath();
+        if(path==null || path.isEmpty()) path=request.getRequestURI();
         if(path.startsWith("/api/shared/") ||
             path.matches("/api/rooms/[^/]+/share-token") ||
             path.matches("/api/rooms/[^/]+/settlement-snapshots/[^/]+/share-token")) {
