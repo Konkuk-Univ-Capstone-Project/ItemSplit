@@ -45,7 +45,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
 	@Override
 	protected boolean shouldNotFilter(HttpServletRequest request) {
-		return !properties.isEnabled() || !request.getRequestURI().startsWith("/api/");
+		// Match the path Tomcat decoded for dispatch, not the raw URI (e.g. /%61pi/ping).
+		// Unmapped requests may not yet have a servlet path.
+		String path = request.getServletPath();
+		if (path == null || path.isEmpty()) {
+			path = request.getRequestURI();
+		}
+		return !properties.isEnabled() || !path.startsWith("/api/");
 	}
 
 	@Override

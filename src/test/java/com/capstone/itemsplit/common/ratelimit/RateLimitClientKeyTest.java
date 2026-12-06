@@ -57,6 +57,26 @@ class RateLimitClientKeyTest {
 		assertThat(filter.trackedClients()).isEqualTo(1);
 	}
 
+    @Test
+    void concurrentRequestsCannotExceedTheSharedCapacity() throws Exception {
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(12)) {
+            var futures = new java.util.ArrayList<java.util.concurrent.Future<Integer>>();
+            for (int i = 0; i < 24; i++) {
+                final int suffix = i;
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return status("203.0.113.50", "198.51.100." + suffix);
+                }));
+            }
+            start.countDown();
+            var statuses = new java.util.ArrayList<Integer>();
+            for (var future : futures) statuses.add(future.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertThat(statuses.stream().filter(code -> code == 200).count()).isEqualTo(2);
+            assertThat(statuses.stream().filter(code -> code == 429).count()).isEqualTo(22);
+        }
+    }
+
 	private int status(String remoteAddress, String forwardedFor) throws Exception {
 		MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/ping");
 		request.setRemoteAddr(remoteAddress);
