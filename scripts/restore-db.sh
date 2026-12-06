@@ -33,7 +33,7 @@ resolve_key() {
 }
 
 row_counts() {
-  in_db "psql -U \"\$POSTGRES_USER\" -d $1 -tA -F ' ' -c \"
+  in_db "psql -v ON_ERROR_STOP=1 -U \"\$POSTGRES_USER\" -d $1 -tA -F ' ' -c \"
     select table_name,
            (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from public.%I', table_name), false, true, '')))[1]::text
     from information_schema.tables
@@ -56,15 +56,21 @@ case "${1:-}" in
     key=$(resolve_key "${2:-}")
     echo "checking $key"
     umask 077
-    dump=$(mktemp)
-    trap 'rm -f "$dump"; in_db "dropdb -U \"\$POSTGRES_USER\" --if-exists $CHECK_DB"' EXIT
+    work=$(mktemp -d)
+    dump="$work/backup.dump"
+    trap 'rm -rf "$work"; in_db "dropdb -U \"\$POSTGRES_USER\" --if-exists $CHECK_DB"' EXIT
     aws s3 cp "s3://$BUCKET/$key" - --only-show-errors > "$dump"
     in_db "dropdb -U \"\$POSTGRES_USER\" --if-exists $CHECK_DB && createdb -U \"\$POSTGRES_USER\" $CHECK_DB"
     in_db "pg_restore -U \"\$POSTGRES_USER\" -d $CHECK_DB --no-owner --exit-on-error" < "$dump"
     printf "%-34s %8s %8s\n" table backup live
     # '$POSTGRES_DB' is expanded inside the container: the live database name.
-    join <(row_counts "$CHECK_DB" | sort) <(row_counts '$POSTGRES_DB' | sort) \
+    # Process substitution hides query failures from set -e/pipefail. Check each
+    # query as a foreground pipeline before comparing the complete table sets.
+    row_counts "$CHECK_DB" | LC_ALL=C sort > "$work/backup-counts"
+    row_counts '$POSTGRES_DB' | LC_ALL=C sort > "$work/live-counts"
+    LC_ALL=C join -a 1 -a 2 -e MISSING -o '0,1.2,2.2' "$work/backup-counts" "$work/live-counts" \
       | awk '{printf "%-34s %8s %8s\n", $1, $2, $3}'
+    echo "Counts are informational: the live database may have changed since the backup; MISSING means a table exists on only one side."
     echo "restore succeeded; scratch database $CHECK_DB will be dropped"
     ;;
   *)

@@ -187,6 +187,8 @@ scripts/restore-db.sh list         # S3에 있는 백업 목록
 scripts/restore-db.sh check        # 최신 백업을 임시 DB에 복원해 운영 DB와 테이블별 행 수를 비교하고 임시 DB를 지운다
 ```
 
+`check`는 행 수 조회가 실패하면 오류로 종료한다. 한쪽에만 존재하는 테이블은 `MISSING`으로 표시한다. 운영 DB는 백업 이후 변경될 수 있으므로 행 수 차이는 참고 정보이며 자동 실패 조건이 아니다.
+
 `check`는 운영 DB를 건드리지 않는다. 특정 백업을 확인하려면 `list`에 나온 이름을 넘긴다(`scripts/restore-db.sh check backups/itemsplit-....dump`).
 
 ### 운영 DB를 백업으로 되돌리기
@@ -194,15 +196,23 @@ scripts/restore-db.sh check        # 최신 백업을 임시 DB에 복원해 운
 복원 시점 이후의 데이터는 사라진다. 지금 상태를 먼저 백업하고, 앱을 멈춘 상태에서 진행한다.
 
 ```bash
+(
+set -euo pipefail
 C="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
 scripts/backup-db.sh
 scripts/restore-db.sh download backups/itemsplit-<시각>.dump restore.dump
+# 다운로드와 아카이브 전체 읽기 검증이 성공한 뒤에만 앱 중지·DB 삭제를 진행한다.
+docker exec -i itemsplit-postgres pg_restore --list < restore.dump > /dev/null
+docker exec -i itemsplit-postgres pg_restore --file=/dev/null < restore.dump
 $C stop app
 docker exec itemsplit-postgres sh -c 'dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
 docker exec -i itemsplit-postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --exit-on-error' < restore.dump
 $C start app
 rm restore.dump
+)
 ```
+
+위 블록은 괄호를 포함해 Bash에서 실행한다. 어느 단계든 실패하면 다음 명령을 실행하지 않는다. 복원 실패 시 앱은 중지 상태로 두고 `restore.dump`를 보존한다. 오류를 해결하고 복원을 완료한 뒤 앱을 시작한다. 아카이브 읽기 검증은 실제 DB 복원 성공까지 보장하지 않으므로 임시 DB 복원 점검도 사전에 수행한다.
 
 앱이 시작하면서 Flyway가 복원된 스키마를 검증한다. `curl -s http://127.0.0.1:8080/actuator/health`로 확인한다.
 
@@ -262,3 +272,14 @@ curl -s http://127.0.0.1:8080/actuator/health
 - 새 버전에 DB 마이그레이션이 없었다면 여기서 끝난다.
 - 마이그레이션이 있었다면 이전 버전도 대부분 그대로 시작한다. Flyway는 모르는 다음 버전 기록을 무시한다. 다만 컬럼 삭제처럼 스키마가 바뀌어 앱이 시작하지 않으면, 배포 직전 백업으로 DB를 되돌린다(5장). 배포 이후 생긴 데이터는 사라진다.
 - 문제를 고친 뒤에는 `git switch <브랜치>`로 돌아와 4장 절차로 다시 배포한다.
+
+### 배포 안전장치 로컬 회귀 테스트
+
+```bash
+# Docker·AWS 없이 복원 절차의 실패 시 중단 및 조회 오류 처리를 검사한다.
+python3 -m unittest discover -s scripts/tests -v
+# 로컬 Docker에서 nginx 로그와 PostgreSQL 복원을 추가 검증한다.
+RUN_DOCKER_TESTS=1 python3 -m unittest discover -s scripts/tests -v
+```
+
+Docker 통합 테스트는 별도 컨테이너와 테스트 데이터를 생성하고 종료 시 정리한다. S3 다운로드는 로컬 덤프 파일로 대체하며 운영 서버·운영 DB·AWS에는 접근하지 않는다. PostgreSQL 테스트는 포트를 공개하지 않고, nginx 테스트는 임의의 로컬 포트만 사용한다.

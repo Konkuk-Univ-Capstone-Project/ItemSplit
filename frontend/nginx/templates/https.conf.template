@@ -2,6 +2,9 @@
 # Only ${ITEMSPLIT_DOMAIN} is substituted at startup; nginx variables such as $host stay as they are.
 server {
   listen 80;
+  # HTTP redirects also contain bearer tokens in shared URLs. Never log them.
+  access_log off;
+  error_log /dev/null;
   server_name _;
 
   # Certificate renewal keeps using HTTP-01 on port 80.
