@@ -53,7 +53,7 @@ class PartialUploadCleanupTest {
 		Room room = roomRepository.save(Room.create("Files", owner));
 		roomMemberRepository.save(RoomMember.create(room, owner));
 		storage.failDeletion = true;
-		byte[] png = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+		byte[] png = com.capstone.itemsplit.support.TestImages.png();
 		// The first read checks the format; the second is the copy into storage, which breaks off.
 		MockMultipartFile interrupted = new MockMultipartFile("file", "receipt.png", "image/png", png) {
 			private boolean formatChecked;

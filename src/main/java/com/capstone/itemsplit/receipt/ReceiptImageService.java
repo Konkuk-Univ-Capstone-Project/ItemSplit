@@ -11,7 +11,9 @@ import com.capstone.itemsplit.storage.StorageCleanupService;
 import com.capstone.itemsplit.storage.StorageService;
 import com.capstone.itemsplit.user.UserRepository;
 import java.io.IOException;
-import java.io.InputStream;
+import java.io.BufferedInputStream;
+import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -108,14 +110,34 @@ public class ReceiptImageService {
             throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE,
                 "이미지는 한 장에 " + maxImageSize.toMegabytes() + "MB까지 올릴 수 있습니다.");
         }
-        byte[] head;
-        try (InputStream inputStream = file.getInputStream()) {
-            head = inputStream.readNBytes(ReceiptImageFormat.SIGNATURE_LENGTH);
-        } catch (IOException exception) {
-            throw new ApiException(ErrorCode.INTERNAL_ERROR, "Failed to read the receipt image.");
+        // Inspect dimensions before allocating a decoded bitmap (compressed size alone is insufficient).
+        try (var input = new BufferedInputStream(file.getInputStream())) {
+            input.mark(ReceiptImageFormat.SIGNATURE_LENGTH);
+            var format = ReceiptImageFormat.detect(input.readNBytes(ReceiptImageFormat.SIGNATURE_LENGTH))
+                .orElseThrow(() -> invalid("JPEG 또는 PNG 이미지만 올릴 수 있습니다."));
+            input.reset();
+            try (var imageInput = new MemoryCacheImageInputStream(input)) {
+                var readers = ImageIO.getImageReaders(imageInput);
+                if (!readers.hasNext()) throw invalid("이미지 파일을 읽을 수 없습니다.");
+                var reader = readers.next();
+                try {
+                    reader.setInput(imageInput, true, true);
+                    int width = reader.getWidth(0), height = reader.getHeight(0);
+                    if (width <= 0 || height <= 0 || width > 16_384 || height > 16_384
+                        || (long) width * height > 40_000_000L) {
+                        throw invalid("이미지는 한 변 16,384픽셀, 총 4,000만 픽셀까지 올릴 수 있습니다.");
+                    }
+                    var decoded = reader.read(0);
+                    if (decoded == null) throw invalid("이미지 파일을 읽을 수 없습니다.");
+                    decoded.flush();
+                } finally {
+                    reader.dispose();
+                }
+            }
+            return format;
+        } catch (IOException | IllegalArgumentException exception) {
+            throw invalid("손상되었거나 읽을 수 없는 이미지입니다.");
         }
-        return ReceiptImageFormat.detect(head)
-            .orElseThrow(() -> invalid("JPEG 또는 PNG 이미지만 올릴 수 있습니다."));
     }
 
     private StorageService.StoredFile store(Long roomId, MultipartFile file, ReceiptImageFormat format) {

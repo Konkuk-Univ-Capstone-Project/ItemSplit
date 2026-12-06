@@ -39,8 +39,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ReceiptImageUploadTest {
 
 	private static final Path TEST_STORAGE_ROOT = Path.of("./build/test-storage");
-	private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3};
-	private static final byte[] JPEG = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 1, 2, 3};
+	private static final byte[] PNG = com.capstone.itemsplit.support.TestImages.png();
+	private static final byte[] JPEG = com.capstone.itemsplit.support.TestImages.jpeg();
 	private static final byte[] WEBP = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'};
 
 	@Autowired private MockMvc mockMvc;
@@ -210,6 +210,52 @@ class ReceiptImageUploadTest {
 				.header(HttpHeaders.AUTHORIZATION, bearer(uploader)))
 			.andExpect(status().isNotFound());
 	}
+
+    @Test
+    void signatureOnlyFilesAreRejectedWithoutSaving() throws Exception {
+        for (byte[] bytes : List.of(new byte[]{(byte)0xff,(byte)0xd8,(byte)0xff},
+                new byte[]{(byte)0x89,'P','N','G',13,10,26,10,1,2,3})) {
+            upload(uploader, image("receipt.png", bytes)).andExpect(status().isBadRequest());
+            assertThat(receiptRepository.count()).isZero();
+            assertThat(receiptImageRepository.count()).isZero();
+            assertThat(storedFiles()).isEmpty();
+        }
+    }
+
+    @Test
+    void excessivePixelDimensionsAreRejectedBeforeDecoding() throws Exception {
+        byte[] bytes = com.capstone.itemsplit.support.TestImages.png();
+        // PNG IHDR width/height: a tiny file must not request a huge decoded bitmap.
+        java.nio.ByteBuffer.wrap(bytes).putInt(16, 100_000).putInt(20, 100_000);
+        var crc = new java.util.zip.CRC32(); crc.update(bytes, 12, 17);
+        java.nio.ByteBuffer.wrap(bytes).putInt(29, (int)crc.getValue());
+        upload(uploader, image("large-dimensions.png", bytes)).andExpect(status().isBadRequest());
+        assertThat(receiptRepository.count()).isZero();
+        assertThat(storedFiles()).isEmpty();
+    }
+
+    @Test
+    void emptyOrCorruptAdditionalImagesLeaveTheExistingImageUnchanged() throws Exception {
+        Long id = uploadedReceiptId();
+        var original = storedFiles();
+        byte[] stored = Files.readAllBytes(original.get(0));
+        for (byte[] bytes : List.of(new byte[0], Arrays.copyOf(PNG, 40))) {
+            addImage(uploader, id, image("broken.png", bytes)).andExpect(status().isBadRequest());
+            assertThat(receiptImageRepository.countByReceiptId(id)).isEqualTo(1);
+            assertThat(storedFiles()).containsExactlyElementsOf(original);
+            assertThat(Files.readAllBytes(original.get(0))).isEqualTo(stored);
+        }
+    }
+
+    @Test
+    void clientFilenameCannotChooseTheStoragePath() throws Exception {
+        upload(uploader, image("../../outside.html", PNG)).andExpect(status().isCreated());
+        var saved = receiptImageRepository.findAll().get(0);
+        assertThat(saved.getStoredPath()).startsWith("receipts/" + room.getId() + "/")
+            .endsWith(".png").doesNotContain("..", "outside");
+        assertThat(saved.getOriginalFilename()).isEqualTo("outside.html");
+        assertThat(Files.readAllBytes(TEST_STORAGE_ROOT.resolve(saved.getStoredPath()))).isEqualTo(PNG);
+    }
 
 	private ResultActions upload(User user, MockMultipartFile file) throws Exception {
 		return mockMvc.perform(multipart("/api/rooms/{roomId}/receipts/image", room.getId())
