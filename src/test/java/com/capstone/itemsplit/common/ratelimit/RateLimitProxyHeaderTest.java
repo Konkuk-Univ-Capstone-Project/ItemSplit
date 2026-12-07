@@ -44,6 +44,37 @@ class RateLimitProxyHeaderTest {
 		assertThat(ping("203.0.113.30")).isEqualTo(429);
 	}
 
+    @Test
+    void encodedApiPrefixCannotBypassAnExhaustedLimit() throws Exception {
+        assertThat(ping("203.0.113.40")).isEqualTo(200);
+        assertThat(ping("203.0.113.40")).isEqualTo(200);
+        for (String path : new String[]{"/%61pi/ping", "/a%70i/ping", "/ap%69/ping"}) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("X-Forwarded-For", "203.0.113.40").GET().build();
+            assertThat(client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode())
+                .as(path).isEqualTo(429);
+        }
+    }
+
+    @Test
+    void changingEndpointQueryMethodOrOtherHeadersDoesNotResetTheLimit() throws Exception {
+        assertThat(ping("203.0.113.60")).isEqualTo(200);
+        assertThat(ping("203.0.113.60")).isEqualTo(200);
+        for (String path : new String[]{"/api/auth/login?attempt=1", "/api/shared/settlements/dummy?attempt=2",
+                "/api/rooms?attempt=3"}) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("X-Forwarded-For", "203.0.113.60")
+                .header("X-Real-IP", "198.51.100.99")
+                .header("Forwarded", "for=198.51.100.98")
+                .header("Authorization", "Bearer invalid-token")
+                .POST(HttpRequest.BodyPublishers.noBody()).build();
+            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).as(path).isEqualTo(429);
+            assertThat(response.headers().firstValue("Retry-After")).isPresent();
+            assertThat(response.body()).contains("TOO_MANY_REQUESTS");
+        }
+    }
+
 	private int ping(String forwardedFor) throws Exception {
 		HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/ping"))
 			.header("X-Forwarded-For", forwardedFor)

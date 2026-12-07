@@ -94,7 +94,7 @@ class ReceiptStorageCleanupTest {
 
 	private MockMultipartFile image() {
 		return new MockMultipartFile("file", "receipt.png", "image/png",
-			new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3});
+			com.capstone.itemsplit.support.TestImages.png());
 	}
 
 	private List<Path> storedFiles(Long receiptId) {

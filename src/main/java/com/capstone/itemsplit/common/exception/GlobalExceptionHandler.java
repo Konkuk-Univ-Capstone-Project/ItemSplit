@@ -132,7 +132,8 @@ public class GlobalExceptionHandler {
 	}
 
 	private ErrorResponse.FieldErrorDetail toFieldErrorDetail(FieldError fieldError) {
-		String rejectedValue = fieldError.getRejectedValue() == null
+		// Authentication validation must never echo a submitted password in an API response.
+		String rejectedValue = "password".equalsIgnoreCase(fieldError.getField()) || fieldError.getRejectedValue() == null
 			? null
 			: String.valueOf(fieldError.getRejectedValue());
 

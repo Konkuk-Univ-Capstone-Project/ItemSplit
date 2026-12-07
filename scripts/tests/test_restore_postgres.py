@@ -26,10 +26,15 @@ class PostgresRestoreTest(unittest.TestCase):
                     '-e', 'POSTGRES_DB=review', '-e', 'POSTGRES_PASSWORD=local-test-only',
                     'postgres:16-alpine'], check=True, capture_output=True)
                 for attempt in range(60):
-                    ready = subprocess.run([docker, 'exec', name, 'pg_isready', '-U', 'review'], capture_output=True)
+                    # The initialization server listens only on a Unix socket and is then stopped.
+                    # Wait for the final TCP listener so fixture queries cannot race that restart.
+                    ready = subprocess.run([docker, 'exec', name, 'pg_isready', '-h', '127.0.0.1',
+                                            '-U', 'review', '-d', 'review'], capture_output=True)
                     if ready.returncode == 0:
                         break
                     time.sleep(.2)
+                else:
+                    self.fail('PostgreSQL TCP listener did not become ready')
                 sql('CREATE TABLE common(id int); INSERT INTO common VALUES (1); CREATE TABLE backup_only(id int);')
                 dump = subprocess.check_output([docker, 'exec', name, 'pg_dump', '-U', 'review', '-d', 'review', '-Fc'])
                 (root / 'fixture.dump').write_bytes(dump)

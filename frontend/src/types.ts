@@ -118,7 +118,8 @@ export type Settlement = {
   issues: Array<{ code: string; receiptId: number; receiptName?: string; itemId: number | null; message: string }>;
 };
 
-export type SharedSettlement = Omit<Settlement, 'ready' | 'issues'> & {
+export type SharedSettlement = Omit<Settlement, 'ready' | 'issues' | 'members'> & {
+  members: Array<Omit<SettlementMember, 'userId' | 'linked'>>;
   shareExpiresAt: string;
   readOnly: boolean;
 };

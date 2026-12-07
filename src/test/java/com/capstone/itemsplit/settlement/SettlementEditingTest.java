@@ -51,6 +51,8 @@ class SettlementEditingTest {
     @Autowired MockMvc mvc;
     @Autowired JwtTokenProvider jwt;
     @Autowired JdbcTemplate jdbc;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    com.capstone.itemsplit.storage.StorageService storage;
     User owner, guest, outsider;
     Room room;
     RoomMember payer, debtor, manual;
@@ -143,6 +145,88 @@ class SettlementEditingTest {
         assertThat(shares.issueShareToken(room.getId(),owner.getId()).readOnly()).isTrue();
         var reissued=roomService.issueInviteToken(room.getId(),owner.getId());
         assertThat(roomService.joinRoom(reissued.token(),owner.getId(),null,null).joined()).isFalse();
+    }
+    @ParameterizedTest
+    @ValueSource(strings={"receiptCreate","receiptUpdate","contents","receiptDelete","imageCreate","imageAdd","itemAdd","itemUpdate","itemDelete","assign","ocrStart","ocrRetry","draftSave","draftApply","demo","memberAdd","memberRename","memberDelete","roomDelete","join","claim"})
+    void confirmedInputApisRejectWritesWithoutDatabaseOrStorageEffects(String operation) throws Exception {
+        assertLockedApi(operation, operation.equals("join") || operation.equals("claim") ? outsider : owner);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings={"receiptCreate","receiptUpdate","contents","receiptDelete","itemAdd","itemUpdate","itemDelete","assign","memberAdd","memberRename","memberDelete"})
+    void ordinaryMembersCannotBypassTheEditLock(String operation) throws Exception {
+        assertLockedApi(operation, guest);
+    }
+
+    private void assertLockedApi(String operation, User actor) throws Exception {
+        var before = databaseState();
+        org.mockito.Mockito.clearInvocations(storage);
+        mvc.perform(inputRequest(operation).header("Authorization", bearer(actor))
+                .header("X-Settlement-State", "OPEN").param("status", "OPEN"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.error.code").value("CONFLICT"))
+            .andExpect(jsonPath("$.error.details[0].reason").value("SETTLEMENT_LOCKED"));
+        assertThat(databaseState()).isEqualTo(before);
+        org.mockito.Mockito.verifyNoInteractions(storage);
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder inputRequest(String operation) {
+        String base = "/api/rooms/" + room.getId();
+        String receiptPath = base + "/receipts/" + receipt.getId();
+        String itemPath = receiptPath + "/items/" + item.getId();
+        String jobPath = receiptPath + "/ocr/jobs/" + job.getId();
+        String itemBody = "{\"name\":\"changed\",\"price\":100,\"quantity\":1}";
+        String contents = "{\"name\":\"changed\",\"items\":[{\"itemId\":" + item.getId()
+            + ",\"name\":\"rice\",\"price\":100,\"quantity\":1,\"memberIds\":[],\"excludedFromSettlement\":false}]}";
+        return switch(operation) {
+            case "receiptCreate" -> body(post(base + "/receipts/manual"),
+                "{\"requestId\":\"new-api\",\"name\":\"new\",\"items\":[{\"name\":\"new\",\"price\":100,\"quantity\":1,\"memberIds\":[],\"excludedFromSettlement\":false}]}");
+            case "receiptUpdate" -> body(put(receiptPath), "{\"name\":\"changed\",\"status\":\"OPEN\"}");
+            case "contents" -> body(put(receiptPath + "/contents"), contents);
+            case "receiptDelete" -> delete(receiptPath);
+            case "imageCreate" -> multipart(base + "/receipts/image").file(file());
+            case "imageAdd" -> multipart(receiptPath + "/images").file(file());
+            case "itemAdd" -> body(post(receiptPath + "/items"), itemBody);
+            case "itemUpdate" -> body(put(itemPath), itemBody);
+            case "itemDelete" -> delete(itemPath);
+            case "assign" -> body(put(itemPath + "/assignees"), "{\"memberIds\":[]}");
+            case "ocrStart" -> body(post(receiptPath + "/ocr/jobs"), "{\"requestId\":\"new-api\"}");
+            case "ocrRetry" -> post(jobPath + "/images/" + imageId + "/retry");
+            case "draftSave" -> body(put(jobPath + "/draft"), "{\"revision\":0,\"coveredImageIds\":[],\"items\":[]}");
+            case "draftApply" -> body(post(jobPath + "/draft/apply"), "{\"revision\":0,\"reviewConfirmed\":true}");
+            case "demo" -> body(post(base + "/ocr-demo/receipts"), "{\"name\":\"demo\",\"scenarios\":[\"NORMAL\"]}");
+            case "memberAdd" -> body(post(base + "/members/manual"), "{\"nickname\":\"new\"}");
+            case "memberRename" -> body(put(base + "/members/" + debtor.getId()), "{\"nickname\":\"changed\"}");
+            case "memberDelete" -> delete(base + "/members/" + manual.getId());
+            case "roomDelete" -> delete(base);
+            case "join" -> post("/api/rooms/join").param("token", invite).param("nickname", "new");
+            case "claim" -> post("/api/rooms/join").param("token", invite).param("memberId", manual.getId().toString());
+            default -> throw new AssertionError(operation);
+        };
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder body(
+        org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request, String json) {
+        return request.contentType(org.springframework.http.MediaType.APPLICATION_JSON).content(json);
+    }
+
+    private Map<String,List<Map<String,Object>>> databaseState() {
+        var state = new LinkedHashMap<String,List<Map<String,Object>>>();
+        for (String table : List.of("rooms","room_members","receipts","receipt_images","items","assignments",
+                "ocr_jobs","ocr_job_images","ocr_drafts","ocr_draft_items","ocr_daily_usage",
+                "settlement_snapshots","room_settlement_states","settlement_snapshot_members","settlement_transfers")) {
+            state.put(table,jdbc.queryForList("SELECT * FROM " + table + " ORDER BY 1"));
+        }
+        return state;
+    }
+
+    @Test void reopeningRestoresMemberEditing() throws Exception {
+        String base = "/api/rooms/" + room.getId();
+        mvc.perform(post(base + "/settlement-snapshots/" + snapshotId + "/reopen").header("Authorization",bearer(owner)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("OPEN"));
+        mvc.perform(inputRequest("memberRename").header("Authorization",bearer(guest)))
+            .andExpect(status().isOk());
+        assertThat(members.findById(debtor.getId()).orElseThrow().getDisplayName()).isEqualTo("changed");
     }
     private User user(){return users.save(User.create(UUID.randomUUID()+"@test.com","encoded","tester"));}
     private MockMultipartFile file(){return new MockMultipartFile("file","demo.png","image/png",FakeClovaTransport.demoImage(FakeOcrScenario.NORMAL));}

@@ -4,6 +4,7 @@ import com.capstone.itemsplit.auth.JwtTokenProvider;
 import com.capstone.itemsplit.room.*;
 import com.capstone.itemsplit.user.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -24,11 +25,37 @@ class ReceiptImagePreviewTest {
     @Autowired RoomMemberRepository members;
     @Autowired JwtTokenProvider tokens;
     @Autowired ObjectMapper json;
+    @Autowired ReceiptRepository receipts;
+    @Autowired ReceiptImageRepository images;
+    @Autowired com.capstone.itemsplit.storage.StorageService storage;
+
+    private User owner;
+    private User outsider;
+    private Room room;
+
+    @AfterEach
+    void cleanUpPreviewData() throws Exception {
+        // Clean only this test's fixtures, even if an assertion failed after uploading.
+        if (room != null) {
+            for (Receipt receipt : receipts.findAllByRoomId(room.getId())) {
+                var receiptImages = images.findAllByReceiptId(receipt.getId());
+                for (ReceiptImage image : receiptImages) {
+                    storage.delete(image.getStoredPath());
+                }
+                images.deleteAll(receiptImages);
+                receipts.delete(receipt);
+            }
+            members.deleteAll(members.findAllByRoomId(room.getId()));
+            rooms.delete(room);
+        }
+        if (outsider != null) users.delete(outsider);
+        if (owner != null) users.delete(owner);
+    }
 
     @Test void onlyMembersCanIssueUrlsAndSignedImageReturnsOriginalBytes() throws Exception {
-        User owner=users.save(User.create(UUID.randomUUID()+"@test.com","pw","owner"));
-        User outsider=users.save(User.create(UUID.randomUUID()+"@test.com","pw","outsider"));
-        Room room=rooms.save(Room.create("preview",owner));members.save(RoomMember.create(room,owner));
+        owner=users.save(User.create(UUID.randomUUID()+"@test.com","pw","owner"));
+        outsider=users.save(User.create(UUID.randomUUID()+"@test.com","pw","outsider"));
+        room=rooms.save(Room.create("preview",owner));members.save(RoomMember.create(room,owner));
         String token="Bearer "+tokens.createAccessToken(owner).accessToken();
         byte[] png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1kAAAAASUVORK5CYII=");
         var response=mvc.perform(multipart("/api/rooms/"+room.getId()+"/receipts/image")
