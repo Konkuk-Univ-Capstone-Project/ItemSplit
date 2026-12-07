@@ -26,6 +26,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class ReceiptImageService {
 
     static final int MAX_IMAGES_PER_RECEIPT = 3;
+    static final long VERIFY_MAX_PIXELS = 1_000_000L;
 
     private final com.capstone.itemsplit.settlement.RoomEditGuard roomEditGuard;
     private final ReceiptRepository receiptRepository;
@@ -127,7 +128,12 @@ public class ReceiptImageService {
                         || (long) width * height > 40_000_000L) {
                         throw invalid("이미지는 한 변 16,384픽셀, 총 4,000만 픽셀까지 올릴 수 있습니다.");
                     }
-                    var decoded = reader.read(0);
+                    // Decode the whole stream to reject corrupt files, but keep only every n-th pixel:
+                    // a small, highly compressed PNG at the limit would otherwise need ~200MB of heap.
+                    var param = reader.getDefaultReadParam();
+                    int step = verificationSubsampling(width, height);
+                    param.setSourceSubsampling(step, step, 0, 0);
+                    var decoded = reader.read(0, param);
                     if (decoded == null) throw invalid("이미지 파일을 읽을 수 없습니다.");
                     decoded.flush();
                 } finally {
@@ -135,9 +141,25 @@ public class ReceiptImageService {
                 }
             }
             return format;
-        } catch (IOException | IllegalArgumentException exception) {
+        } catch (ApiException exception) {
+            throw exception;
+        } catch (IOException | RuntimeException exception) {
+            // Image decoders may throw unchecked exceptions on crafted input; treat them as invalid files.
             throw invalid("손상되었거나 읽을 수 없는 이미지입니다.");
         }
+    }
+
+    /** Smallest step that keeps the bitmap decoded for verification within VERIFY_MAX_PIXELS. */
+    static int verificationSubsampling(int width, int height) {
+        int step = 1;
+        while (ceilDiv(width, step) * ceilDiv(height, step) > VERIFY_MAX_PIXELS) {
+            step++;
+        }
+        return step;
+    }
+
+    private static long ceilDiv(int value, int step) {
+        return (value + step - 1L) / step;
     }
 
     private StorageService.StoredFile store(Long roomId, MultipartFile file, ReceiptImageFormat format) {

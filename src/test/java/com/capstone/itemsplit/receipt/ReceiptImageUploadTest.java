@@ -235,6 +235,32 @@ class ReceiptImageUploadTest {
     }
 
     @Test
+    void imageAtThePixelLimitIsVerifiedWithoutDecodingAFullBitmap() throws Exception {
+        // 6,000 x 6,600 RGBA = 39.6M pixels in a ~150KB file. A full decode allocates ~160MB.
+        byte[] bytes = blankRgbaPng(6_000, 6_600);
+        var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long before = threads.getCurrentThreadAllocatedBytes();
+
+        upload(uploader, image("large-blank.png", bytes)).andExpect(status().isCreated());
+
+        long allocated = threads.getCurrentThreadAllocatedBytes() - before;
+        assertThat(allocated).as("bytes allocated while handling the upload").isLessThan(64L * 1024 * 1024);
+    }
+
+    @Test
+    void verificationSubsamplingKeepsTheDecodedBitmapSmall() {
+        int[][] sizes = {{6_000, 6_600}, {16_384, 2_441}, {2_441, 16_384}, {4_000, 3_000}, {1_001, 1_000}};
+        for (int[] size : sizes) {
+            int step = ReceiptImageService.verificationSubsampling(size[0], size[1]);
+            long kept = ((size[0] + step - 1L) / step) * ((size[1] + step - 1L) / step);
+            assertThat(kept).as("%dx%d step %d", size[0], size[1], step)
+                .isLessThanOrEqualTo(ReceiptImageService.VERIFY_MAX_PIXELS);
+        }
+        assertThat(ReceiptImageService.verificationSubsampling(1_000, 1_000)).isEqualTo(1);
+        assertThat(ReceiptImageService.verificationSubsampling(10, 10)).isEqualTo(1);
+    }
+
+    @Test
     void emptyOrCorruptAdditionalImagesLeaveTheExistingImageUnchanged() throws Exception {
         Long id = uploadedReceiptId();
         var original = storedFiles();
@@ -256,6 +282,35 @@ class ReceiptImageUploadTest {
         assertThat(saved.getOriginalFilename()).isEqualTo("outside.html");
         assertThat(Files.readAllBytes(TEST_STORAGE_ROOT.resolve(saved.getStoredPath()))).isEqualTo(PNG);
     }
+
+	/** Builds a valid transparent RGBA PNG row by row, without holding the bitmap in memory. */
+	private static byte[] blankRgbaPng(int width, int height) throws Exception {
+		var compressed = new java.io.ByteArrayOutputStream();
+		try (var deflater = new java.util.zip.DeflaterOutputStream(compressed)) {
+			byte[] row = new byte[1 + width * 4]; // filter byte 0 + zero pixels
+			for (int y = 0; y < height; y++) {
+				deflater.write(row);
+			}
+		}
+		var png = new java.io.ByteArrayOutputStream();
+		png.write(new byte[]{(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10});
+		pngChunk(png, "IHDR", java.nio.ByteBuffer.allocate(13)
+			.putInt(width).putInt(height).put((byte) 8).put((byte) 6).put((byte) 0).put((byte) 0).put((byte) 0).array());
+		pngChunk(png, "IDAT", compressed.toByteArray());
+		pngChunk(png, "IEND", new byte[0]);
+		return png.toByteArray();
+	}
+
+	private static void pngChunk(java.io.ByteArrayOutputStream out, String type, byte[] data) throws Exception {
+		byte[] typeBytes = type.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+		var crc = new java.util.zip.CRC32();
+		crc.update(typeBytes);
+		crc.update(data);
+		out.write(java.nio.ByteBuffer.allocate(4).putInt(data.length).array());
+		out.write(typeBytes);
+		out.write(data);
+		out.write(java.nio.ByteBuffer.allocate(4).putInt((int) crc.getValue()).array());
+	}
 
 	private ResultActions upload(User user, MockMultipartFile file) throws Exception {
 		return mockMvc.perform(multipart("/api/rooms/{roomId}/receipts/image", room.getId())
