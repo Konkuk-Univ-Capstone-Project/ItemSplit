@@ -1,4 +1,5 @@
 # ItemSplit
+건국대 컴퓨터공학부 2026년 2학기 졸업프로젝트2 과목의 결과물임
 
 ItemSplit은 모임/회식 지출을 영수증 단위로 등록하고, 품목별 참여자를 지정해 정산할 수 있는 졸업 프로젝트 웹앱입니다. Spring Boot 백엔드 API와 React + TypeScript + Vite 프론트엔드를 함께 제공합니다.
 
